@@ -25,7 +25,14 @@ use mapproj::{
     img2proj::{WcsImgXY2ProjXY, WcsWithSipImgXY2ProjXY},
     pseudocyl::{ait::Ait, mol::Mol, par::Par, sfl::Sfl},
     zenithal::{
-        air::Air, arc::Arc, azp::Azp, ncp::Ncp, sin::Sin, stg::Stg, szp::Szp, tan::Tan, zea::Zea,
+        air::Air,
+        arc::Arc,
+        azp::Azp,
+        sin::{Sin, SinSlant},
+        stg::Stg,
+        szp::Szp,
+        tan::Tan,
+        zea::Zea,
         zpn::Zpn,
     },
     XYZ,
@@ -232,7 +239,8 @@ pub enum WCSCelestialProj {
     Zpn(Img2Celestial<Zpn, WcsImgXY2ProjXY>),
     Zea(Img2Celestial<Zea, WcsImgXY2ProjXY>),
     Air(Img2Celestial<Air, WcsImgXY2ProjXY>),
-    Ncp(Img2Celestial<Ncp, WcsImgXY2ProjXY>),
+    /// `SIN` with `PV2_1` or `PV2_2`, and `NCP`
+    SinSlant(Img2Celestial<SinSlant, WcsImgXY2ProjXY>),
     // Cylindrical
     Cyp(Img2Celestial<Cyp, WcsImgXY2ProjXY>),
     Cea(Img2Celestial<Cea, WcsImgXY2ProjXY>),
@@ -262,7 +270,7 @@ pub enum WCSCelestialProj {
     ZpnSip(Img2Celestial<Zpn, WcsWithSipImgXY2ProjXY>),
     ZeaSip(Img2Celestial<Zea, WcsWithSipImgXY2ProjXY>),
     AirSip(Img2Celestial<Air, WcsWithSipImgXY2ProjXY>),
-    NcpSip(Img2Celestial<Ncp, WcsWithSipImgXY2ProjXY>),
+    SinSlantSip(Img2Celestial<SinSlant, WcsWithSipImgXY2ProjXY>),
     // Cylindrical
     CypSip(Img2Celestial<Cyp, WcsWithSipImgXY2ProjXY>),
     CeaSip(Img2Celestial<Cea, WcsWithSipImgXY2ProjXY>),
@@ -409,7 +417,12 @@ impl WCSProj {
                     create_specific_proj!(Stg, params, ctype1, naxis1, naxis2, crpix1, crpix2, img2proj)
                 }
                 b"SIN" => {
-                    create_specific_proj!(Sin, params, ctype1, naxis1, naxis2, crpix1, crpix2, img2proj)
+                    // PV2_1 and PV2_2 make the projection slant (Paper II, Sect. 5.1.5)
+                    if params.pv2_1.unwrap_or(0.0) != 0.0 || params.pv2_2.unwrap_or(0.0) != 0.0 {
+                        create_specific_proj!(SinSlant, params, ctype1, naxis1, naxis2, crpix1, crpix2, img2proj)
+                    } else {
+                        create_specific_proj!(Sin, params, ctype1, naxis1, naxis2, crpix1, crpix2, img2proj)
+                    }
                 }
                 b"ARC" => {
                     create_specific_proj!(Arc, params, ctype1, naxis1, naxis2, crpix1, crpix2, img2proj)
@@ -424,7 +437,21 @@ impl WCSProj {
                     create_specific_proj!(Air, params, ctype1, naxis1, naxis2, crpix1, crpix2, img2proj)
                 }
                 b"NCP" => {
-                    create_specific_proj!(Ncp, params, ctype1, naxis1, naxis2, crpix1, crpix2, img2proj)
+                    // NCP is the slant orthographic projection with PV2_1 = 0 and
+                    // PV2_2 = cot(CRVAL2) (Paper II, Sect. 5.1.5), as WCSLIB translates it
+                    let tan_crval2 = params.crval2.unwrap_or(0.0).to_radians().tan();
+                    if tan_crval2 == 0.0 {
+                        return Err(Error::InitProjection(
+                            "NCP",
+                            "CRVAL2 = 0 is not allowed, the projection diverges on the equator",
+                        ));
+                    }
+                    let params = &WCSParams {
+                        pv2_1: Some(0.0),
+                        pv2_2: Some(1.0 / tan_crval2),
+                        ..params.clone()
+                    };
+                    create_specific_proj!(SinSlant, params, ctype1, naxis1, naxis2, crpix1, crpix2, img2proj)
                 }
                 // Cylindrical
                 b"CYP" => {
@@ -507,7 +534,7 @@ impl WCSProj {
             WCSCelestialProj::Zpn(wcs) => wcs.lonlat2img(lonlat),
             WCSCelestialProj::Zea(wcs) => wcs.lonlat2img(lonlat),
             WCSCelestialProj::Air(wcs) => wcs.lonlat2img(lonlat),
-            WCSCelestialProj::Ncp(wcs) => wcs.lonlat2img(lonlat),
+            WCSCelestialProj::SinSlant(wcs) => wcs.lonlat2img(lonlat),
             // Pseudo-cyl
             WCSCelestialProj::Cyp(wcs) => wcs.lonlat2img(lonlat),
             WCSCelestialProj::Cea(wcs) => wcs.lonlat2img(lonlat),
@@ -537,7 +564,7 @@ impl WCSProj {
             WCSCelestialProj::ZpnSip(wcs) => wcs.lonlat2img(lonlat),
             WCSCelestialProj::ZeaSip(wcs) => wcs.lonlat2img(lonlat),
             WCSCelestialProj::AirSip(wcs) => wcs.lonlat2img(lonlat),
-            WCSCelestialProj::NcpSip(wcs) => wcs.lonlat2img(lonlat),
+            WCSCelestialProj::SinSlantSip(wcs) => wcs.lonlat2img(lonlat),
             // Pseudo-cyl
             WCSCelestialProj::CypSip(wcs) => wcs.lonlat2img(lonlat),
             WCSCelestialProj::CeaSip(wcs) => wcs.lonlat2img(lonlat),
@@ -572,7 +599,7 @@ impl WCSProj {
             WCSCelestialProj::Zpn(wcs) => wcs.xyz2img(xyz),
             WCSCelestialProj::Zea(wcs) => wcs.xyz2img(xyz),
             WCSCelestialProj::Air(wcs) => wcs.xyz2img(xyz),
-            WCSCelestialProj::Ncp(wcs) => wcs.xyz2img(xyz),
+            WCSCelestialProj::SinSlant(wcs) => wcs.xyz2img(xyz),
             // Pseudo-cyl
             WCSCelestialProj::Cyp(wcs) => wcs.xyz2img(xyz),
             WCSCelestialProj::Cea(wcs) => wcs.xyz2img(xyz),
@@ -602,7 +629,7 @@ impl WCSProj {
             WCSCelestialProj::ZpnSip(wcs) => wcs.xyz2img(xyz),
             WCSCelestialProj::ZeaSip(wcs) => wcs.xyz2img(xyz),
             WCSCelestialProj::AirSip(wcs) => wcs.xyz2img(xyz),
-            WCSCelestialProj::NcpSip(wcs) => wcs.xyz2img(xyz),
+            WCSCelestialProj::SinSlantSip(wcs) => wcs.xyz2img(xyz),
             // Pseudo-cyl
             WCSCelestialProj::CypSip(wcs) => wcs.xyz2img(xyz),
             WCSCelestialProj::CeaSip(wcs) => wcs.xyz2img(xyz),
@@ -635,7 +662,7 @@ impl WCSProj {
             WCSCelestialProj::Zpn(wcs) => wcs.img2xyz(&img_pos),
             WCSCelestialProj::Zea(wcs) => wcs.img2xyz(&img_pos),
             WCSCelestialProj::Air(wcs) => wcs.img2xyz(&img_pos),
-            WCSCelestialProj::Ncp(wcs) => wcs.img2xyz(&img_pos),
+            WCSCelestialProj::SinSlant(wcs) => wcs.img2xyz(&img_pos),
             // Pseudo-cyl
             WCSCelestialProj::Cyp(wcs) => wcs.img2xyz(&img_pos),
             WCSCelestialProj::Cea(wcs) => wcs.img2xyz(&img_pos),
@@ -665,7 +692,7 @@ impl WCSProj {
             WCSCelestialProj::ZpnSip(wcs) => wcs.img2xyz(&img_pos),
             WCSCelestialProj::ZeaSip(wcs) => wcs.img2xyz(&img_pos),
             WCSCelestialProj::AirSip(wcs) => wcs.img2xyz(&img_pos),
-            WCSCelestialProj::NcpSip(wcs) => wcs.img2xyz(&img_pos),
+            WCSCelestialProj::SinSlantSip(wcs) => wcs.img2xyz(&img_pos),
             // Pseudo-cyl
             WCSCelestialProj::CypSip(wcs) => wcs.img2xyz(&img_pos),
             WCSCelestialProj::CeaSip(wcs) => wcs.img2xyz(&img_pos),
@@ -706,7 +733,7 @@ impl WCSProj {
             WCSCelestialProj::Zpn(wcs) => wcs.img2lonlat(&img_pos),
             WCSCelestialProj::Zea(wcs) => wcs.img2lonlat(&img_pos),
             WCSCelestialProj::Air(wcs) => wcs.img2lonlat(&img_pos),
-            WCSCelestialProj::Ncp(wcs) => wcs.img2lonlat(&img_pos),
+            WCSCelestialProj::SinSlant(wcs) => wcs.img2lonlat(&img_pos),
             // Pseudo-cyl
             WCSCelestialProj::Cyp(wcs) => wcs.img2lonlat(&img_pos),
             WCSCelestialProj::Cea(wcs) => wcs.img2lonlat(&img_pos),
@@ -736,7 +763,7 @@ impl WCSProj {
             WCSCelestialProj::ZpnSip(wcs) => wcs.img2lonlat(&img_pos),
             WCSCelestialProj::ZeaSip(wcs) => wcs.img2lonlat(&img_pos),
             WCSCelestialProj::AirSip(wcs) => wcs.img2lonlat(&img_pos),
-            WCSCelestialProj::NcpSip(wcs) => wcs.img2lonlat(&img_pos),
+            WCSCelestialProj::SinSlantSip(wcs) => wcs.img2lonlat(&img_pos),
             // Pseudo-cyl
             WCSCelestialProj::CypSip(wcs) => wcs.img2lonlat(&img_pos),
             WCSCelestialProj::CeaSip(wcs) => wcs.img2lonlat(&img_pos),
@@ -1241,6 +1268,114 @@ mod tests {
                 };
             }
         }
+    }
+
+    /// Worst differences from the reference values (WCSLIB 8.4 through astropy.wcs,
+    /// pixels one based) over `points`, given as (pixel, world in degrees):
+    /// pixel to world in arcsec and world to pixel in pixels
+    fn worst_differences(header: &str, points: &[([f64; 2], [f64; 2])]) -> (f64, f64) {
+        let params: WCSParams = serde_json::from_str(header).unwrap();
+        let wcs = WCS::new(&params).unwrap();
+        let (mut sky, mut pixel) = (0.0_f64, 0.0_f64);
+        for (pix, world) in points {
+            let reference = LonLat::new(world[0].to_radians(), world[1].to_radians());
+            sky = sky.max(match wcs.unproj_lonlat(&ImgXY::new(pix[0], pix[1])) {
+                Some(lonlat) => lonlat.haversine_dist(&reference).to_degrees() * 3600.0,
+                None => f64::INFINITY,
+            });
+            pixel = pixel.max(match wcs.proj_lonlat(&reference) {
+                Some(xy) => (xy.x() - pix[0]).hypot(xy.y() - pix[1]),
+                None => f64::INFINITY,
+            });
+        }
+        (sky, pixel)
+    }
+
+    /// `SIN` with `PV2_1`/`PV2_2` (slant orthographic) and `NCP` at the four corners
+    /// of a 100 x 100 pixel image
+    #[test]
+    fn slant_sin_and_ncp_match_wcslib() {
+        let image = r#""NAXIS": 2, "NAXIS1": 100, "NAXIS2": 100, "CRPIX1": 50.5, "CRPIX2": 50.5, "CRVAL1": 83.6, "CDELT1": -0.05, "CDELT2": 0.05"#;
+        let corners = [[1.0, 1.0], [100.0, 1.0], [100.0, 100.0], [1.0, 100.0]];
+        let cases = [
+            (
+                "slant SIN",
+                r#""CTYPE1": "RA---SIN", "CTYPE2": "DEC--SIN", "CRVAL2": 22.0, "PV2_1": 0.1, "PV2_2": -0.2"#,
+                [
+                    [86.2156942798725, 19.524282091429285],
+                    [80.96177026066609, 19.524099334606184],
+                    [80.86769067015639, 24.47524694329129],
+                    [86.30856433204421, 24.475442872966934],
+                ],
+            ),
+            (
+                "slant SIN with LONPOLE = 150",
+                r#""CTYPE1": "RA---SIN", "CTYPE2": "DEC--SIN", "CRVAL2": 22.0, "PV2_1": 0.1, "PV2_2": -0.2, "LONPOLE": 150.0"#,
+                [
+                    [87.20433852315647, 21.06744462704877],
+                    [82.62297859274612, 18.62731095551663],
+                    [79.90589393436379, 22.87821846972043],
+                    [84.58064410817406, 25.393298651246482],
+                ],
+            ),
+            (
+                "NCP",
+                r#""CTYPE1": "RA---NCP", "CTYPE2": "DEC--NCP", "CRVAL2": 22.0"#,
+                [
+                    [86.2217535434591, 19.203866160866603],
+                    [80.97824645654089, 19.203866160866603],
+                    [80.88524463424855, 24.213211789955835],
+                    [86.31475536575144, 24.213211789955835],
+                ],
+            ),
+            (
+                "NCP with CRVAL2 = -35",
+                r#""CTYPE1": "RA---NCP", "CTYPE2": "DEC--NCP", "CRVAL2": -35.0"#,
+                [
+                    [86.71259012706679, -37.29286441436339],
+                    [80.4874098729332, -37.29286441436339],
+                    [80.6698451994735, -32.324467034147524],
+                    [86.53015480052649, -32.324467034147524],
+                ],
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (name, keys, world) in cases {
+            let points: Vec<_> = corners.iter().copied().zip(world).collect();
+            let (sky, pixel) = worst_differences(&format!("{{{image}, {keys}}}"), &points);
+            if !(sky < 1e-6 && pixel < 1e-6) {
+                failures.push(format!("{name}: {sky:.3e} arcsec, {pixel:.3e} pixel"));
+            }
+        }
+        // NCP diverges on the equator; WCSLIB refuses such a header too
+        let on_equator =
+            format!(r#"{{{image}, "CTYPE1": "RA---NCP", "CTYPE2": "DEC--NCP", "CRVAL2": 0.0}}"#);
+        if WCS::new(&serde_json::from_str(&on_equator).unwrap()).is_ok() {
+            failures.push("NCP with CRVAL2 = 0 is accepted".to_string());
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// `NCP` at one degree per pixel, 10 to 36 degrees from the reference pixel.
+    /// Needs a mapproj whose slant orthographic inverse accepts every valid
+    /// position and returns a unit vector: before those fixes the first three
+    /// pixels are rejected, and the last one fails an assertion of mapproj in
+    /// debug builds
+    #[test]
+    fn ncp_wide_field_matches_wcslib() {
+        let header = r#"{"NAXIS": 2, "NAXIS1": 141, "NAXIS2": 141, "CTYPE1": "RA---NCP", "CTYPE2": "DEC--NCP", "CRPIX1": 71.0, "CRPIX2": 71.0, "CRVAL1": 83.6, "CRVAL2": 22.0, "CDELT1": -1.0, "CDELT2": 1.0}"#;
+        let points = [
+            ([71.0, 61.0], [83.6, 6.991114612450545]),
+            ([41.0, 86.0], [115.87312694369126, 11.303368027325725]),
+            ([101.0, 91.0], [50.27750887364397, 17.61287667065715]),
+            ([71.0, 91.0], [83.6, 37.210274566634894]),
+            ([61.0, 76.0], [94.64079545251569, 24.305804166238364]),
+        ];
+        let (sky, pixel) = worst_differences(header, &points);
+        assert!(
+            sky < 1e-6 && pixel < 1e-6,
+            "{sky:.3e} arcsec, {pixel:.3e} pixel"
+        );
     }
 
     use fitsrs::hdu::HDU;
