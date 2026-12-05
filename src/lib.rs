@@ -1012,6 +1012,9 @@ mod tests {
 
     #[test]
     fn test_visualize() {
+        // The re-projected images are saved here (ignored by git)
+        std::fs::create_dir_all("tests/reproj").unwrap();
+
         let f = File::open("examples/panstarrs-rotated-around-orion.fits").unwrap();
 
         let reader = BufReader::new(f);
