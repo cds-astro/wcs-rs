@@ -55,19 +55,20 @@ impl FiducialPoint {
     }
 }
 
-/// Compute the celestial pole position
+/// Compute the celestial coordinates of the native pole, (alpha_p, delta_p)
+///
+/// Follows Calabretta & Greisen (2002), eqs. (8) to (10), with the
+/// conventions of Sect. 2.4: of two valid solutions for delta_p, the one
+/// closest to LATPOLE is chosen.
 ///
 /// # Arguments
 ///
-/// * `phi_p` - native longitude of the celestial pole. Corresponds to the LONPOLE fits keyword
-/// * `theta_p` - native latitude of the celestial pole. Corresponds to the LATPOLE fits keyword
-/// * `alpha_0` - celestial longitude of the fiducial point. Corresponds to the CRVAL1 fits keyword
-/// * `delta_0` - celestial latitude of the fiducial point. Corresponds to the CRVAL2 fits keyword
+/// * `phi_p` - native longitude of the celestial pole (LONPOLE), in radians
+/// * `theta_p` - LATPOLE, in radians
+/// * `alpha_0` - celestial longitude of the fiducial point (CRVAL1), in radians
+/// * `delta_0` - celestial latitude of the fiducial point (CRVAL2), in radians
 /// * `fiducial_point` - the fiducial point position in the native system
-///
-/// # Returns
-///
-/// The celestial position of the pole
+///   (a user specified point is given in degrees, as in PV1_1 and PV1_2)
 fn celestial_pole(
     phi_p: f64,
     theta_p: f64,
@@ -80,37 +81,71 @@ fn celestial_pole(
             return Ok(LonLat::new(alpha_0, delta_0));
         }
         FiducialPoint::Origin => (0.0, 0.0),
-        FiducialPoint::UserSpeficied { phi_0, theta_0 } => (*phi_0, *theta_0),
+        FiducialPoint::UserSpeficied { phi_0, theta_0 } => {
+            (phi_0.to_radians(), theta_0.to_radians())
+        }
     };
+    if theta_0 == HALF_PI {
+        return Ok(LonLat::new(alpha_0, delta_0));
+    }
 
     let (s_t0, c_t0) = theta_0.sin_cos();
     let (s_phi, c_phi) = (phi_p - phi_0).sin_cos();
     let (s_d0, c_d0) = delta_0.sin_cos();
 
-    let a = c_t0 * c_t0 * s_phi * s_phi;
-    let delta_p = if a >= 1.0 {
+    // eq. (8)
+    let x = c_t0 * c_phi;
+    let y = s_t0;
+    let z = x.hypot(y);
+    let delta_p = if z == 0.0 {
         if delta_0 == 0.0 {
-            // Paper convention 6
+            // Any delta_p is valid, use LATPOLE
             Ok(theta_p)
         } else {
-            // Paper convention 3 error
             Err(Error::CelestialPoleInvalid)
         }
     } else {
-        let b = (c_t0 * c_phi).atan2(s_t0);
-        let c = (s_d0 / (1.0 - a).sqrt()).acos();
-
-        let valid = -HALF_PI..=HALF_PI;
-
-        match (valid.contains(&(b - c)), valid.contains(&(b + c))) {
-            (false, false) => Err(Error::CelestialPoleInvalid),
-            (true, false) => Ok(b - c),
-            (false, true) => Ok(b + c),
-            (true, true) => {
-                // northerly solution chosen
-                Ok(if theta_p >= 0.0 { b + c } else { b - c })
-            }
+        let r = s_d0 / z;
+        let r = if r.abs() > 1.0 && r.abs() < 1.0 + 1e-12 {
+            r.signum()
+        } else {
+            r
+        };
+        if r.abs() > 1.0 {
+            return Err(Error::CelestialPoleInvalid);
         }
+        let u = y.atan2(x);
+        let v = r.acos();
+        let wrap = |d: f64| {
+            if d > PI {
+                d - 2.0 * PI
+            } else if d < -PI {
+                d + 2.0 * PI
+            } else {
+                d
+            }
+        };
+        let (d1, d2) = (wrap(u + v), wrap(u - v));
+        let tol = 1e-12;
+        let ok1 = d1.abs() <= HALF_PI + tol;
+        let ok2 = d2.abs() <= HALF_PI + tol;
+        match (ok1, ok2) {
+            (false, false) => Err(Error::CelestialPoleInvalid),
+            (true, false) => Ok(d1),
+            (false, true) => Ok(d2),
+            // Two valid solutions: take the one closest to LATPOLE, and on a
+            // tie `u - v`, as WCSLIB's `celset` does (it takes `u + v` only if
+            // strictly closer). A tie is exact in theory when LATPOLE is the
+            // midpoint, e.g. LATPOLE = 0 with theta_0 = 0 gives +-|delta_p|;
+            // the radian arithmetic above can break it by a few ulp, so
+            // differences below 1e-12 rad (2e-7 arcsec) count as a tie.
+            (true, true) => Ok(if (theta_p - d1).abs() < (theta_p - d2).abs() - 1e-12 {
+                d1
+            } else {
+                d2
+            }),
+        }
+        .map(|d: f64| d.clamp(-HALF_PI, HALF_PI))
     }?;
 
     let alpha_p = if delta_0.abs() == HALF_PI {
@@ -123,14 +158,33 @@ fn celestial_pole(
         // Paper convention 2
         alpha_0 - phi_p + phi_0
     } else {
+        // eq. (10)
         let (s_dp, c_dp) = delta_p.sin_cos();
-
         let a = s_phi * c_t0 / c_d0;
         let b = (s_t0 - s_dp * s_d0) / (c_dp * c_d0);
         alpha_0 - a.atan2(b)
     };
 
     Ok(LonLat::new(alpha_p, delta_p))
+}
+
+/// Celestial coordinates of the native origin (phi, theta) = (0, 0), from
+/// eq. (2) of Calabretta & Greisen (2002)
+fn native_origin(pole: &LonLat, phi_p: f64) -> LonLat {
+    let (s_dp, c_dp) = pole.lat().sin_cos();
+    let (s_pp, c_pp) = phi_p.sin_cos();
+    let lon = pole.lon() + s_pp.atan2(-s_dp * c_pp);
+    let lat = (c_dp * c_pp).clamp(-1.0, 1.0).asin();
+    LonLat::new(lon, lat)
+}
+
+/// Position angle, east of north, of `to` seen from `from` (radians).
+fn position_angle(from: &LonLat, to: &LonLat) -> f64 {
+    let d_lon = to.lon() - from.lon();
+    let (s_dl, c_dl) = d_lon.sin_cos();
+    let (s_f, c_f) = from.lat().sin_cos();
+    let (s_t, c_t) = to.lat().sin_cos();
+    (c_t * s_dl).atan2(c_f * s_t - s_f * c_t * c_dl)
 }
 
 pub trait WCSCanonicalProjection: CanonicalProjection {
@@ -144,10 +198,15 @@ pub trait WCSCanonicalProjection: CanonicalProjection {
         let crval2 = params.crval2.unwrap_or(0.0);
         let crval = LonLat::new(crval1.to_radians(), crval2.to_radians());
 
-        // Parse the native longitude of the fiducial point
+        // Parse the native longitude of the fiducial point. Zenithal projections
+        // always take the zenithal path: PV1_1/PV1_2 (a fiducial point other than
+        // the native pole needs the (x0, y0) offset of Paper II, Sect. 2.5, which is
+        // not implemented) are ignored there, as are leftover TPV coefficients.
+        let default_fiducial_point = Self::default_native_fiducial_point(params)?;
         let native_fiducial_point = match (params.pv1_1, params.pv1_2) {
+            _ if default_fiducial_point == FiducialPoint::NorthPole => FiducialPoint::NorthPole,
             (Some(phi_0), Some(theta_0)) => FiducialPoint::UserSpeficied { phi_0, theta_0 },
-            _ => Self::default_native_fiducial_point(params)?,
+            _ => default_fiducial_point,
         };
 
         let lonpole = params.lonpole.unwrap_or_else(|| {
@@ -159,51 +218,37 @@ pub trait WCSCanonicalProjection: CanonicalProjection {
         });
         let latpole = params.latpole.unwrap_or(90.0);
 
+        let proj = Self::parse_internal_proj_params(params)?;
+        let mut rotated_proj = CenteredProjection::new(proj);
+
         let positional_angle = if native_fiducial_point == FiducialPoint::NorthPole {
-            PI - lonpole.to_radians()
+            let positional_angle = PI - lonpole.to_radians();
+            rotated_proj
+                .set_proj_center_from_lonlat_and_positional_angle(&crval, -positional_angle);
+            positional_angle
         } else {
+            let phi_p = lonpole.to_radians();
             let pole = celestial_pole(
-                lonpole.to_radians(),
+                phi_p,
                 latpole.to_radians(),
                 crval1.to_radians(),
                 crval2.to_radians(),
                 &native_fiducial_point,
             )?;
-
-            // Compute the positional angle formed from (CRVAL1, CRVAL2) between (ALPHA_P, DELTA_P) and the north pole (0, 90°)
-            let north_pole = LonLat::new(0.0, HALF_PI);
-
-            let crval2pole_dist = crval.haversine_dist(&pole);
-            let crval2np_dist = crval.haversine_dist(&north_pole);
-
-            if pole == crval || north_pole == crval {
-                0.0
+            // The projection is centred on the native origin (phi, theta) = (0, 0),
+            // which is the fiducial point (CRVAL) unless theta_0 != 0 (conics)
+            let origin = if native_fiducial_point == FiducialPoint::Origin {
+                crval.clone()
             } else {
-                let pole2np_dist = pole.haversine_dist(&north_pole);
-
-                let (s_02p, c_02p) = crval2pole_dist.sin_cos();
-                let (s_02np, c_02np) = crval2np_dist.sin_cos();
-
-                // A angle of a triangle on a sphere does not exceed PI
-                // Use the law of cosines applied for geodesics on a sphere
-                // https://www.theoremoftheday.org/GeometryAndTrigonometry/SphericalCos/TotDSphericalCos.pdf
-                //((pole2np_dist.cos() - c_02p * c_02np) / (s_02p * s_02np)).acos()
-                let c = (pole2np_dist.cos() - c_02p * c_02np) / (s_02p * s_02np);
-                if c >= 1.0 {
-                    0.0
-                } else if c <= -1.0 {
-                    PI
-                } else {
-                    c.acos()
-                }
-            }
+                native_origin(&pole, phi_p)
+            };
+            // Native north at the origin points to the native pole
+            let positional_angle = position_angle(&origin, &pole);
+            rotated_proj
+                .set_proj_center_from_lonlat_and_positional_angle(&origin, positional_angle);
+            positional_angle
         };
 
-        let proj = Self::parse_internal_proj_params(params)?;
-
-        let mut rotated_proj = CenteredProjection::new(proj);
-        rotated_proj.set_proj_center_from_lonlat_and_positional_angle(&crval, -positional_angle);
-        //rotated_proj.set_proj_center_from_lonlat(&crval);
         Ok((positional_angle, rotated_proj))
     }
 

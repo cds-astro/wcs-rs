@@ -1295,4 +1295,222 @@ mod tests {
             _ => unreachable!(),
         }
     }
+
+    /// Celestial pole and rotation for non-zenithal projections (FITS WCS
+    /// Paper II, eqs. 8 to 10), compared with WCSLIB 8.4 (astropy.wcs, origin 1).
+    /// Zenithal headers with `PV1_1`/`PV1_2` must stay zenithal; the TPV
+    /// leftover case is compared with plain TAN, not with WCSLIB, which
+    /// applies those `PV1_x` values literally.
+    #[test]
+    fn celestial_pole_matches_wcslib() {
+        fn separation_arcsec(a: [f64; 2], b: [f64; 2]) -> f64 {
+            let (a, b) = (
+                LonLat::new(a[0].to_radians(), a[1].to_radians()),
+                LonLat::new(b[0].to_radians(), b[1].to_radians()),
+            );
+            let (va, vb) = (a.to_xyz(), b.to_xyz());
+            let cross = (va.y() * vb.z() - va.z() * vb.y())
+                .hypot(va.z() * vb.x() - va.x() * vb.z())
+                .hypot(va.x() * vb.y() - va.y() * vb.x());
+            let dot = va.x() * vb.x() + va.y() * vb.y() + va.z() * vb.z();
+            cross.atan2(dot).to_degrees() * 3600.0
+        }
+        fn check(
+            failures: &mut Vec<String>,
+            name: &str,
+            header: &str,
+            points: &[([f64; 2], [f64; 2])],
+        ) {
+            let params: WCSParams = serde_json::from_str(header).unwrap();
+            let worst = match WCS::new(&params) {
+                Ok(wcs) => points
+                    .iter()
+                    .map(
+                        |(pix, world)| match wcs.unproj_lonlat(&ImgXY::new(pix[0], pix[1])) {
+                            Some(ll) => {
+                                let got = [ll.lon().to_degrees(), ll.lat().to_degrees()];
+                                separation_arcsec(got, *world)
+                            }
+                            None => f64::INFINITY,
+                        },
+                    )
+                    .fold(0.0, f64::max),
+                Err(_) => f64::INFINITY,
+            };
+            if worst > 1e-6 {
+                failures.push(format!("{name}: {worst:.3e} arcsec"));
+            }
+        }
+        let mut failures = Vec::new();
+        // non-default LONPOLE
+        let car_lonpole30 = r#"{"NAXIS": 2, "CTYPE1": "RA---CAR", "CTYPE2": "DEC--CAR", "NAXIS1": 100, "NAXIS2": 80, "CRPIX1": 50.5, "CRPIX2": 40.5, "CRVAL1": 50.0, "CRVAL2": 40.0, "CDELT1": -0.2, "CDELT2": 0.2, "LONPOLE": 30.0}"#;
+        check(
+            &mut failures,
+            "car_lonpole30",
+            car_lonpole30,
+            &[
+                ([-24.0, -19.0], [72.78079081828457, 34.26436804129775]),
+                (
+                    [51.0, 7.666666666666667],
+                    [53.73307507208051, 34.144953505394625],
+                ),
+                (
+                    [-24.0, 47.666666666666664],
+                    [68.23043545487246, 47.150177507340715],
+                ),
+                ([51.0, 80.0], [44.29808903455722, 46.731768306753985]),
+            ],
+        );
+        // LONPOLE = 330 must not act like 30
+        let car_lonpole330 = r#"{"NAXIS": 2, "CTYPE1": "RA---CAR", "CTYPE2": "DEC--CAR", "NAXIS1": 100, "NAXIS2": 80, "CRPIX1": 50.5, "CRPIX2": 40.5, "CRVAL1": 50.0, "CRVAL2": 40.0, "CDELT1": -0.2, "CDELT2": 0.2, "LONPOLE": 330.0}"#;
+        check(
+            &mut failures,
+            "car_lonpole330",
+            car_lonpole330,
+            &[
+                ([-24.0, -19.0], [57.45503103028648, 22.102384434501136]),
+                (
+                    [51.0, 7.666666666666667],
+                    [46.05225761053018, 34.23409426318536],
+                ),
+                (
+                    [-24.0, 47.666666666666664],
+                    [66.38445282159822, 32.84358888474505],
+                ),
+                ([51.0, 80.0], [55.45877522804102, 46.839136242363416]),
+            ],
+        );
+        // LATPOLE < 0 selects the southern pole
+        let car_latpole_south = r#"{"NAXIS": 2, "CTYPE1": "RA---CAR", "CTYPE2": "DEC--CAR", "NAXIS1": 100, "NAXIS2": 80, "CRPIX1": 50.5, "CRPIX2": 40.5, "CRVAL1": 60.0, "CRVAL2": 40.0, "CDELT1": -0.2, "CDELT2": 0.2, "LATPOLE": -30.0}"#;
+        check(
+            &mut failures,
+            "car_latpole_south",
+            car_latpole_south,
+            &[
+                ([-24.0, -19.0], [36.968100515323755, 49.977010566124896]),
+                (
+                    [51.0, 7.666666666666667],
+                    [60.144498027254016, 46.56658561223575],
+                ),
+                (
+                    [-24.0, 47.666666666666664],
+                    [41.22422196069351, 37.00025258994002],
+                ),
+                ([51.0, 80.0], [60.116926372887775, 32.09993441155852]),
+            ],
+        );
+        // CRVAL2 at a pole
+        let car_crval2_north_pole = r#"{"NAXIS": 2, "CTYPE1": "RA---CAR", "CTYPE2": "DEC--CAR", "NAXIS1": 120, "NAXIS2": 120, "CRPIX1": 60.5, "CRPIX2": 60.5, "CRVAL1": 0.0, "CRVAL2": 90.0, "CDELT1": -0.5, "CDELT2": 0.5}"#;
+        check(
+            &mut failures,
+            "car_crval2_north_pole",
+            car_crval2_north_pole,
+            &[
+                ([-29.0, -29.0], [215.3818127516959, 30.28909377600854]),
+                ([61.0, 11.0], [179.45772599158846, 65.24881693092996]),
+                ([-29.0, 71.0], [277.4361360037144, 45.00804793599667]),
+                ([61.0, 120.0], [0.437399394865379, 60.24904573640326]),
+            ],
+        );
+        // conic: theta_a in degrees, centred on the native origin
+        let coe_theta_a_45 = r#"{"NAXIS": 2, "CTYPE1": "RA---COE", "CTYPE2": "DEC--COE", "NAXIS1": 100, "NAXIS2": 80, "CRPIX1": 50.5, "CRPIX2": 40.5, "CRVAL1": 30.0, "CRVAL2": 40.0, "CDELT1": -0.5, "CDELT2": 0.5, "PV2_1": 45.0}"#;
+        check(
+            &mut failures,
+            "coe_theta_a_45",
+            coe_theta_a_45,
+            &[
+                ([-24.0, -19.0], [62.60570832861809, 1.2534130425162888]),
+                (
+                    [51.0, 7.666666666666667],
+                    [29.736593803053626, 23.3900672233709],
+                ),
+                (
+                    [-24.0, 47.666666666666664],
+                    [76.51372737628898, 33.547163553235855],
+                ),
+                ([51.0, 80.0], [29.545117468231822, 60.34467856125138]),
+            ],
+        );
+        // default keywords; acos lost about 2.5 mas here
+        let car_seam_precision = r#"{"NAXIS": 2, "CTYPE1": "RA---CAR", "CTYPE2": "DEC--CAR", "NAXIS1": 120, "NAXIS2": 100, "CRPIX1": 60.5, "CRPIX2": 50.5, "CRVAL1": 180.0, "CRVAL2": 5.0, "CDELT1": -0.5, "CDELT2": 0.5}"#;
+        check(
+            &mut failures,
+            "car_seam_precision",
+            car_seam_precision,
+            &[
+                ([-29.0, -24.0], [222.29795078201042, -33.62264749243636]),
+                (
+                    [61.0, 9.333333333333334],
+                    [179.75702806204697, -15.58337953300032],
+                ),
+                (
+                    [-29.0, 59.333333333333336],
+                    [225.13311089494135, 7.95694585092805],
+                ),
+                ([61.0, 100.0], [179.738497974346, 29.749950276952873]),
+            ],
+        );
+        // LATPOLE = 0 with theta_0 = 0: the two pole solutions tie, take u - v as WCSLIB
+        let car_latpole0 = r#"{"NAXIS": 2, "CTYPE1": "RA---CAR", "CTYPE2": "DEC--CAR", "NAXIS1": 100, "NAXIS2": 80, "CRPIX1": 50.5, "CRPIX2": 40.5, "CRVAL1": 50.0, "CRVAL2": 30.0, "CDELT1": -0.2, "CDELT2": 0.2, "LATPOLE": 0.0}"#;
+        check(
+            &mut failures,
+            "car_latpole0",
+            car_latpole0,
+            &[
+                ([-24.0, -19.0], [30.633663106388685, 40.64587250926861]),
+                (
+                    [51.0, 7.666666666666667],
+                    [50.123690650975476, 36.566612696448196],
+                ),
+                (
+                    [-24.0, 47.666666666666664],
+                    [33.15805522749627, 27.475823352434883],
+                ),
+                ([51.0, 80.0], [50.10690540741403, 22.099953353723823]),
+            ],
+        );
+        let ait_latpole0_crval2_m45 = r#"{"NAXIS": 2, "CTYPE1": "RA---AIT", "CTYPE2": "DEC--AIT", "NAXIS1": 100, "NAXIS2": 80, "CRPIX1": 50.5, "CRPIX2": 40.5, "CRVAL1": 50.0, "CRVAL2": -45.0, "CDELT1": -0.2, "CDELT2": 0.2, "LATPOLE": 0.0}"#;
+        check(
+            &mut failures,
+            "ait_latpole0_crval2_m45",
+            ait_latpole0_crval2_m45,
+            &[
+                ([-24.0, -19.0], [76.10597213362283, -54.450044067881386]),
+                (
+                    [51.0, 7.666666666666667],
+                    [49.83937763970014, -51.57016575447762],
+                ),
+                (
+                    [-24.0, 47.666666666666664],
+                    [70.16201159337214, -41.714803798264946],
+                ),
+                ([51.0, 80.0], [49.87493009007396, -37.09365176276532]),
+            ],
+        );
+        // zenithal with the default PV1_2 = 90 written out
+        let tan_pv1_default_written = r#"{"NAXIS": 2, "CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN", "NAXIS1": 100, "NAXIS2": 100, "CRPIX1": 50.5, "CRPIX2": 50.5, "CRVAL1": 83.6, "CRVAL2": 22.0, "CDELT1": -0.05, "CDELT2": 0.05, "PV1_1": 0.0, "PV1_2": 90.0}"#;
+        check(
+            &mut failures,
+            "tan_pv1_default_written",
+            tan_pv1_default_written,
+            &[
+                ([1.0, 1.0], [86.22175354345914, 19.50764282147683]),
+                ([100.0, 100.0], [80.88524463424892, 24.449212337170863]),
+                ([50.5, 50.5], [83.6, 22.0]),
+            ],
+        );
+        // zenithal with leftover TPV PV1_1/PV1_2: compared with plain TAN
+        let tan_pv1_tpv_leftover = r#"{"NAXIS": 2, "CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN", "NAXIS1": 100, "NAXIS2": 100, "CRPIX1": 50.5, "CRPIX2": 50.5, "CRVAL1": 83.6, "CRVAL2": 22.0, "CDELT1": -0.05, "CDELT2": 0.05, "PV1_1": 1.0, "PV1_2": 0.0}"#;
+        check(
+            &mut failures,
+            "tan_pv1_tpv_leftover",
+            tan_pv1_tpv_leftover,
+            &[
+                ([1.0, 1.0], [86.22175354345914, 19.50764282147683]),
+                ([100.0, 100.0], [80.88524463424892, 24.449212337170863]),
+                ([50.5, 50.5], [83.6, 22.0]),
+            ],
+        );
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
 }
