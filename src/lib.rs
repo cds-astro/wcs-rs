@@ -1295,4 +1295,20 @@ mod tests {
             _ => unreachable!(),
         }
     }
+
+    /// A Galactic header that also carries RADESYS and EQUINOX must still be
+    /// converted from Galactic coordinates.
+    #[test]
+    fn galactic_header_with_radesys() {
+        let header = r#"{"NAXIS": 2, "NAXIS1": 100, "NAXIS2": 100,
+            "CTYPE1": "GLON-TAN", "CTYPE2": "GLAT-TAN",
+            "CRPIX1": 50.5, "CRPIX2": 50.5, "CRVAL1": 0.0, "CRVAL2": 0.0,
+            "CDELT1": -0.01, "CDELT2": 0.01, "RADESYS": "FK5", "EQUINOX": 2000.0}"#;
+        let params: WCSParams = serde_json::from_str(header).unwrap();
+        let wcs = WCS::new(&params).unwrap();
+        // The Galactic centre in ICRS (RA 266.40°, Dec -28.94°)
+        let lonlat = wcs.unproj_lonlat(&ImgXY::new(50.5, 50.5)).unwrap();
+        assert_delta!(lonlat.lon().to_degrees(), 266.404988, 1e-5);
+        assert_delta!(lonlat.lat().to_degrees(), -28.936178, 1e-5);
+    }
 }
