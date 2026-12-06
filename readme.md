@@ -21,8 +21,8 @@ To Do list
 * [X] Add cylindrical projections (`CAR`, `CEA`, `CYP`, `MER`)
 * [X] Add hybrid projection (`HPX`)
 * [X] Add pseudo cylindrical projections (`AIT`, `MOL`, `PAR`, `SFL`)
-* [X] Add zenithal projections (`AIR`, `ARC`, `AZP`, `SIN`, `STG`, `SZP`, `TAN`, `ZEA`, `ZPN`)
-* [ ] Zenithal projections not supported (`FEYE`, `NCP`)
+* [X] Add zenithal projections (`AIR`, `ARC`, `AZP`, `NCP`, `SIN`, `STG`, `SZP`, `TAN`, `ZEA`, `ZPN`)
+* [ ] Zenithal projections not supported (`FEYE`)
 * [ ] Add polyconic and pseudoconic projections (`BON, PCO`)?
 * [ ] Add quad cube projections (`TSC`, `CSC`, `QSC`)?
 * [ ] Check and possibly document constants to be added to match WCS projection bounds
