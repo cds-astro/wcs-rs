@@ -389,7 +389,10 @@ impl WCSProj {
 
         // 2. Identify the projection type
         let ctype1 = &params.ctype1;
-        let non_linear_proj = ctype1.len() == 8 && ctype1.bytes().nth(4) == Some(b'-');
+        // 8 characters, optionally followed by a suffix such as `-SIP`
+        // (the boundary check keeps the slice below valid for non-ASCII input)
+        let non_linear_proj =
+            ctype1.len() >= 8 && ctype1.is_char_boundary(8) && ctype1.bytes().nth(4) == Some(b'-');
 
         let (proj, pos_angle): (WCSCelestialProj, f64) = if non_linear_proj {
             let proj_name = &ctype1[5..=7];
@@ -1258,6 +1261,28 @@ mod tests {
                 dbg!(wcs.unproj(&ImgXY::new(0.0, 1200.0)));
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// A `-SIP` CTYPE keeps its projection: with all SIP coefficients zero,
+    /// a `TAN-SIP` header gives the positions of the `TAN` header
+    #[test]
+    fn sip_ctype_keeps_its_projection() {
+        let image = r#""NAXIS": 2, "NAXIS1": 2048, "NAXIS2": 2048, "CRPIX1": 1024.5, "CRPIX2": 1024.5, "CRVAL1": 83.6, "CRVAL2": 22.0, "CDELT1": -0.00586, "CDELT2": 0.00586"#;
+        let tan = format!(r#"{{{image}, "CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN"}}"#);
+        let sip = format!(
+            r#"{{{image}, "CTYPE1": "RA---TAN-SIP", "CTYPE2": "DEC--TAN-SIP", "A_ORDER": 2, "B_ORDER": 2, "AP_ORDER": 2, "BP_ORDER": 2}}"#
+        );
+        let tan = WCS::new(&serde_json::from_str(&tan).unwrap()).unwrap();
+        let sip = WCS::new(&serde_json::from_str(&sip).unwrap()).unwrap();
+        for (x, y) in [(1.0, 1.0), (2048.0, 1.0), (2048.0, 2048.0), (1.0, 2048.0)] {
+            let expected = tan.unproj_lonlat(&ImgXY::new(x, y)).unwrap();
+            let got = sip.unproj_lonlat(&ImgXY::new(x, y)).unwrap();
+            let arcsec = got.haversine_dist(&expected).to_degrees() * 3600.0;
+            assert!(arcsec < 1e-6, "({x}, {y}): {arcsec:.3e} arcsec from TAN");
+            let pixel = sip.proj_lonlat(&expected).unwrap();
+            let offset = (pixel.x() - x).hypot(pixel.y() - y);
+            assert!(offset < 1e-6, "({x}, {y}): {offset:.3e} pixel from TAN");
         }
     }
 
