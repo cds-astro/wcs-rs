@@ -365,8 +365,15 @@ impl WCSCanonicalProjection for Air {
     fn parse_internal_proj_params(params: &WCSParams) -> Result<Self, Error> {
         // theta_b in deg, default value: 90.0
         let theta_b = params.pv2_1.unwrap_or(90.0);
+        if theta_b <= -90.0 {
+            return Err(Error::InitProjection(
+                "AIR",
+                "PV2_1 (theta_b) must be greater than -90 deg",
+            ));
+        }
 
-        let airy = Air::from_param(theta_b.to_radians());
+        // mapproj takes rho_b = 90 deg - theta_b, the angular distance from the projection center
+        let airy = Air::from_param((90.0 - theta_b).to_radians());
         Ok(airy)
     }
 

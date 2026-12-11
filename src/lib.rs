@@ -1381,6 +1381,61 @@ mod tests {
         );
     }
 
+    /// `AIR` with the default `theta_b`, with `PV2_1 = 30` and on a wide field,
+    /// compared with WCSLIB 8.4 (astropy.wcs, origin 1)
+    #[test]
+    fn air_matches_wcslib() {
+        let air = r#""NAXIS": 2, "CTYPE1": "RA---AIR", "CTYPE2": "DEC--AIR", "CRVAL1": 83.6, "CRVAL2": 22.0"#;
+        let image = r#""NAXIS1": 100, "NAXIS2": 100, "CRPIX1": 50.5, "CRPIX2": 50.5, "CDELT1": -0.05, "CDELT2": 0.05"#;
+        let wide = r#""NAXIS1": 141, "NAXIS2": 141, "CRPIX1": 71.0, "CRPIX2": 71.0, "CDELT1": -1.0, "CDELT2": 1.0"#;
+        let cases = [
+            (
+                "AIR with the default theta_b = 90",
+                format!("{{{air}, {image}}}"),
+                vec![
+                    ([1.0, 1.0], [86.22475838143909, 19.504716982686038]),
+                    ([100.0, 1.0], [80.9752416185609, 19.504716982686038]),
+                    ([100.0, 100.0], [80.88202286496471, 24.4520374683942]),
+                    ([1.0, 100.0], [86.31797713503528, 24.4520374683942]),
+                ],
+            ),
+            (
+                "AIR with PV2_1 = 30",
+                format!(r#"{{{air}, {image}, "PV2_1": 30.0}}"#),
+                vec![
+                    ([1.0, 1.0], [86.41440506284377, 19.319742247072913]),
+                    ([100.0, 1.0], [80.78559493715622, 19.31974224707291]),
+                    ([100.0, 100.0], [80.67815547436268, 24.630409709722276]),
+                    ([1.0, 100.0], [86.5218445256373, 24.630409709722276]),
+                ],
+            ),
+            (
+                "AIR on a wide field",
+                format!("{{{air}, {wide}}}"),
+                vec![
+                    ([71.0, 61.0], [83.6, 12.006363098080215]),
+                    ([41.0, 86.0], [119.30994074248241, 32.73383568948005]),
+                    ([101.0, 91.0], [45.99505123186855, 37.19276148240281]),
+                    ([71.0, 91.0], [83.6, 41.9486909215795]),
+                    ([61.0, 76.0], [94.77543925023264, 26.60549632537883]),
+                ],
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (name, header, points) in cases {
+            let (sky, pixel) = worst_differences(&header, &points);
+            if !(sky < 1e-6 && pixel < 1e-6) {
+                failures.push(format!("{name}: {sky:.3e} arcsec, {pixel:.3e} pixel"));
+            }
+        }
+        // AIR is not defined for theta_b = -90; WCSLIB refuses such a header too
+        let south = format!(r#"{{{air}, {image}, "PV2_1": -90.0}}"#);
+        if WCS::new(&serde_json::from_str(&south).unwrap()).is_ok() {
+            failures.push("AIR with PV2_1 = -90 is accepted".to_string());
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
     use fitsrs::hdu::HDU;
     #[test]
     fn open_fits() {
