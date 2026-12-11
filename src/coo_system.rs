@@ -56,18 +56,21 @@ impl CooSystem {
         let equinox = params.equinox;
         let radesys = RadeSys::parse(params);
 
-        let coo_system = if let (Some(Ok(radesys)), Some(equinox)) = (radesys, equinox) {
-            // if there is a radesys take it into account
-            CooSystem::CUSTOM { radesys, equinox }
-        } else {
-            let ctype1 = &params.ctype1;
-
-            match ctype1.as_bytes()[0] {
-                b'G' => CooSystem::GALACTIC,
-                b'E' => CooSystem::ECLIPTIC,
-                b'H' => CooSystem::HELIOECLIPTIC,
-                b'S' => CooSystem::SUPERGALACTIC,
-                _ => CooSystem::EQUATORIAL,
+        let ctype1 = &params.ctype1;
+        // RADESYS and EQUINOX qualify equatorial (and ecliptic) coordinates only;
+        // a GLON/SLON header may carry them too (FITS WCS Paper II, Sect. 3.1)
+        let coo_system = match ctype1.as_bytes()[0] {
+            b'G' => CooSystem::GALACTIC,
+            b'E' => CooSystem::ECLIPTIC,
+            b'H' => CooSystem::HELIOECLIPTIC,
+            b'S' => CooSystem::SUPERGALACTIC,
+            _ => {
+                if let (Some(Ok(radesys)), Some(equinox)) = (radesys, equinox) {
+                    // if there is a radesys take it into account
+                    CooSystem::CUSTOM { radesys, equinox }
+                } else {
+                    CooSystem::EQUATORIAL
+                }
             }
         };
 
