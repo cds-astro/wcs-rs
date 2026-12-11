@@ -15,7 +15,6 @@ use mapproj::{
         air::Air,
         arc::Arc,
         azp::Azp,
-        ncp::Ncp,
         sin::{Sin, SinSlant},
         stg::Stg,
         szp::Szp,
@@ -288,7 +287,8 @@ impl WCSCanonicalProjection for SinSlant {
         // eta dimensionless, default value: 0.0
         let eta = params.pv2_2.unwrap_or(0.0);
 
-        let sin_slant = SinSlant::new(-xi, eta);
+        // mapproj's (xi, eta) are (PV2_1, PV2_2), as checked against WCSLIB
+        let sin_slant = SinSlant::new(xi, eta);
         Ok(sin_slant)
     }
 
@@ -368,17 +368,6 @@ impl WCSCanonicalProjection for Air {
 
         let airy = Air::from_param(theta_b.to_radians());
         Ok(airy)
-    }
-
-    fn default_native_fiducial_point(_: &WCSParams) -> Result<FiducialPoint, Error> {
-        Ok(FiducialPoint::NorthPole)
-    }
-}
-
-impl WCSCanonicalProjection for Ncp {
-    fn parse_internal_proj_params(_: &WCSParams) -> Result<Self, Error> {
-        let ncp = Ncp::new();
-        Ok(ncp)
     }
 
     fn default_native_fiducial_point(_: &WCSParams) -> Result<FiducialPoint, Error> {
