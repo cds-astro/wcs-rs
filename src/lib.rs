@@ -65,7 +65,7 @@ macro_rules! create_specific_proj {
 /// image space pixel coordinates
 pub type ImgXY = mapproj::ImgXY;
 /// Structure alias coming from mapproj defining
-/// longitude and latitude expressed in degrees
+/// longitude and latitude expressed in radians
 pub type LonLat = mapproj::LonLat;
 
 #[derive(Debug)]
@@ -86,7 +86,7 @@ pub struct WCS {
 /// * The projection of a (lon, lat) tuple onto the image space.
 ///   Results are given in pixels
 /// * The unprojection of a (x, y) tuple given in pixel coordinates onto the sphere.
-///   Results are given as a (lon, lat) tuple expressed in degrees
+///   Results are given as a (lon, lat) tuple expressed in radians
 impl WCS {
     pub fn new(params: &WCSParams) -> Result<Self, Error> {
         // Check for ZNAXISi first (case of tiled compressed image stored in bin tables)
@@ -172,12 +172,39 @@ impl WCS {
     ///
     /// # Arguments
     ///
-    /// * `lonlat`: the 3D sphere vertex expressed as a (lon, lat) tuple given in degrees
+    /// * `lonlat`: the 3D sphere vertex expressed as a (lon, lat) tuple given in radians
+    ///
+    /// For a Galactic header (`GLON`/`GLAT`), `lonlat` is rotated from ICRS to
+    /// Galactic before the projection. Ecliptic, helioecliptic and supergalactic
+    /// coordinates, and equatorial coordinates with `RADESYS` and `EQUINOX`,
+    /// are used as given, without a conversion from ICRS.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use wcs::{LonLat, WCSParams, WCS};
+    ///
+    /// let params: WCSParams = serde_json::from_str(r#"{
+    ///     "NAXIS": 2, "NAXIS1": 360, "NAXIS2": 180,
+    ///     "CTYPE1": "GLON-CAR", "CTYPE2": "GLAT-CAR",
+    ///     "CRVAL1": 0.0, "CRVAL2": 0.0, "CRPIX1": 180.5, "CRPIX2": 90.5,
+    ///     "CDELT1": -1.0, "CDELT2": 1.0
+    /// }"#).unwrap();
+    /// let wcs = WCS::new(&params).unwrap();
+    ///
+    /// // The Galactic centre, (l, b) = (0, 0), given in ICRS and in radians
+    /// let lonlat = LonLat::new(266.405_f64.to_radians(), (-28.936_f64).to_radians());
+    /// let xy = wcs.proj(&lonlat).unwrap();
+    /// assert!((xy.x() - 180.5).abs() < 0.01 && (xy.y() - 90.5).abs() < 0.01);
+    /// ```
     pub fn proj(&self, lonlat: &LonLat) -> Option<ImgXY> {
         self.proj.proj_lonlat(lonlat)
     }
 
     /// Unproject a (X, Y) point to get a position on the sky in ICRS system
+    ///
+    /// The result is a (lon, lat) tuple in radians, in the frame described
+    /// in [`WCS::proj`].
     ///
     /// # Arguments
     ///
@@ -227,7 +254,7 @@ impl std::fmt::Debug for WCSProj {
 /// * The projection of a (lon, lat) tuple onto the image space.
 ///   Results are given in pixels
 /// * The unprojection of a (x, y) tuple given in pixel coordinates onto the sphere.
-///   Results are given as a (lon, lat) tuple expressed in degrees
+///   Results are given as a (lon, lat) tuple expressed in radians
 pub enum WCSCelestialProj {
     // Zenithal
     Azp(Img2Celestial<Azp, WcsImgXY2ProjXY>),
@@ -522,7 +549,8 @@ impl WCSProj {
     ///
     /// # Arguments
     ///
-    /// * `lonlat`: a coo expressed as (lon, lat) tuple given in degrees and in ICRS system
+    /// * `lonlat`: a coo expressed as (lon, lat) tuple given in radians and in ICRS system
+    ///   (see [`WCS::proj`] for the frames that are converted)
     pub fn proj_lonlat(&self, lonlat: &LonLat) -> Option<ImgXY> {
         let lonlat = &self.coo_system.from_icrs(lonlat.clone());
 
@@ -719,7 +747,8 @@ impl WCSProj {
 
     /// Unproject a (X, Y) point from the image space to get its corresponding location on the sphere
     ///
-    /// The result is (lon, lat) tuple expressed in degrees in ICRS
+    /// The result is (lon, lat) tuple expressed in radians in ICRS
+    /// (see [`WCS::proj`] for the frames that are converted)
     ///
     /// # Arguments
     ///
